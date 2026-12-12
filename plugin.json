@@ -2,8 +2,8 @@
   "abi": 1,
   "id": "ytmusic",
   "name": "YouTube Music",
-  "version": "1.0.0",
-  "description": "YouTube Music music provider for cliamp",
+  "version": "1.1.0",
+  "description": "Use one account for YouTube Music, videos and the combined library.",
   "permissions": [
     "provider",
     "http",
@@ -35,15 +35,15 @@
   "fields": [
     {
       "key": "cookies_from",
-      "label": "Cookies from"
+      "label": "Browser"
     },
     {
       "key": "client_id",
-      "label": "Client id"
+      "label": "Google client ID"
     },
     {
       "key": "client_secret",
-      "label": "Client secret",
+      "label": "Google client secret",
       "secret": true
     }
   ],

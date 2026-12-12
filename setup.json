@@ -1,0 +1,20 @@
+{
+  "intro": "Use one account for YouTube Music, videos and the combined library.",
+  "needs": [
+    "yt-dlp for playback",
+    "A browser or a Google Desktop client for account playlists"
+  ],
+  "next": "Press Y to cycle the three views. For OAuth, press Enter to sign in.",
+  "fields": {
+    "cookies_from": {
+      "help": "Optional. Enter a browser name such as firefox. Leave blank to use OAuth or public search."
+    },
+    "client_id": {
+      "help": "Optional. Create a Desktop client with the YouTube Data API enabled."
+    },
+    "client_secret": {
+      "help": "Use the secret for the same Desktop client."
+    }
+  },
+  "shortcut": "Y"
+}
