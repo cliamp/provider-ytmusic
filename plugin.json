@@ -1,0 +1,53 @@
+{
+  "abi": 1,
+  "id": "ytmusic",
+  "name": "YouTube Music",
+  "version": "1.0.0",
+  "description": "YouTube Music music provider for cliamp",
+  "permissions": [
+    "provider",
+    "http",
+    "credentials",
+    "browser",
+    "catalog"
+  ],
+  "commands": [
+    "check"
+  ],
+  "provider": {
+    "features": [
+      "search",
+      "refresh",
+      "window",
+      "auth"
+    ],
+    "views": [
+      {
+        "id": "yt",
+        "name": "YouTube (All)"
+      },
+      {
+        "id": "youtube",
+        "name": "YouTube"
+      }
+    ]
+  },
+  "fields": [
+    {
+      "key": "cookies_from",
+      "label": "Cookies from"
+    },
+    {
+      "key": "client_id",
+      "label": "Client id"
+    },
+    {
+      "key": "client_secret",
+      "label": "Client secret",
+      "secret": true
+    }
+  ],
+  "events": [
+    "app.quit"
+  ]
+}
