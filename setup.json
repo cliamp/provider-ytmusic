@@ -7,7 +7,7 @@
   "next": "Press Y to cycle the three views. For OAuth, press Enter to sign in.",
   "fields": {
     "cookies_from": {
-      "help": "Optional. Enter a browser name such as firefox. Leave blank to use OAuth or public search."
+      "help": "Optional. Enter a browser name or browser+keyring on Linux (e.g. firefox, chrome+gnomekeyring, brave+kwallet). Leave blank for OAuth or public search."
     },
     "client_id": {
       "help": "Optional. Create a Desktop client with the YouTube Data API enabled."
