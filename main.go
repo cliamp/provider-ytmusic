@@ -103,6 +103,13 @@ func handle(method string, data json.RawMessage) (result any, err error) {
 	case "provider.refresh":
 		p.(playlist.Refresher).Refresh()
 		return true, nil
+	case "provider.page":
+		tracks, next, err := p.(provider.TrackPager).TracksPage(a.ID, a.Offset)
+		if err != nil {
+			return nil, err
+		}
+		items, err := rows(tracks, nil)
+		return map[string]any{"tracks": items, "next": next}, err
 	case "provider.window":
 		tracks, more, err := p.(provider.TrackWindow).TracksWindow(a.ID, a.Offset, a.Limit)
 		if err != nil {
