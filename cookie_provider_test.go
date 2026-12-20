@@ -22,6 +22,12 @@ func TestCookieProviderInterfaces(t *testing.T) {
 	var _ provider.Searcher = provs.Music
 	var _ provider.Searcher = provs.Video
 	var _ provider.Searcher = provs.All
+	var _ provider.TrackPager = provs.Music
+	var _ provider.TrackPager = provs.Video
+	var _ provider.TrackPager = provs.All
+	var _ provider.TrackWindow = provs.Music
+	var _ provider.TrackWindow = provs.Video
+	var _ provider.TrackWindow = provs.All
 	var _ playlist.Refresher = provs.Music
 	var _ playlist.Refresher = provs.Video
 	var _ playlist.Refresher = provs.All
@@ -282,8 +288,9 @@ func TestCookieProviderTracksLoadsInBatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Tracks() error: %v", err)
 	}
-	if len(tracks) != 119 {
-		t.Fatalf("tracks = %d, want 119", len(tracks))
+	wantTracks := cookiePlaylistBatchSize - 1 + 20
+	if len(tracks) != wantTracks {
+		t.Fatalf("tracks = %d, want %d", len(tracks), wantTracks)
 	}
 	if !slices.Equal(starts, []int{0, cookiePlaylistBatchSize}) {
 		t.Fatalf("batch starts = %v, want [0 %d]", starts, cookiePlaylistBatchSize)
@@ -312,6 +319,191 @@ func TestCookieProviderTracksWindowStopsAtLimit(t *testing.T) {
 	}
 	if !slices.Equal(starts, []int{0}) {
 		t.Fatalf("batch starts = %v, want one page", starts)
+	}
+}
+
+func TestCookieProviderTracksWindowReusesPrefixAndCachesOnEOF(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := newCookieBase("firefox")
+	const total = 720
+	var calls []struct{ start, count int }
+	base.resolveFn = func(_ context.Context, _ string, start, count int, _ string) ([]playlist.Track, int, error) {
+		calls = append(calls, struct{ start, count int }{start, count})
+		if start >= total {
+			return nil, 0, nil
+		}
+		n := min(count, total-start)
+		tracks := make([]playlist.Track, n)
+		for i := range tracks {
+			tracks[i].Title = fmt.Sprintf("Track %d", start+i)
+		}
+		return tracks, n, nil
+	}
+	prov := &CookieProvider{base: base, kind: KindMusic}
+
+	// Simulate IPC paging in 100-item windows.
+	var got []playlist.Track
+	for offset := 0; ; offset += 100 {
+		win, more, err := prov.TracksWindow("PLBIG", offset, 100)
+		if err != nil {
+			t.Fatalf("TracksWindow(%d) error: %v", offset, err)
+		}
+		got = append(got, win...)
+		if !more {
+			break
+		}
+	}
+	if len(got) != total {
+		t.Fatalf("got %d tracks, want %d", len(got), total)
+	}
+	// Expected batches: [0,100), [100,600), [600,720) -> 3 calls total instead of 8*4.
+	if len(calls) != 3 || calls[0].start != 0 || calls[1].start != 100 || calls[1].count != cookiePlaylistBatchSize || calls[2].start != 600 {
+		t.Fatalf("unexpected batch calls: %+v", calls)
+	}
+	// Once EOF was reached, full list must be in trackCache.
+	cached, err := prov.Tracks("PLBIG")
+	if err != nil || len(cached) != total {
+		t.Fatalf("cached Tracks() len=%d err=%v, want %d", len(cached), err, total)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("expected cache hit after EOF, got %d calls", len(calls))
+	}
+}
+
+func TestCookieProviderTracksPage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := newCookieBase("firefox")
+	var starts []int
+	base.resolveFn = func(_ context.Context, _ string, start, count int, browser string) ([]playlist.Track, int, error) {
+		starts = append(starts, start)
+		if count != cookiePlaylistBatchSize {
+			t.Fatalf("count = %d, want %d", count, cookiePlaylistBatchSize)
+		}
+		if browser != "firefox" {
+			t.Fatalf("browser = %q, want firefox", browser)
+		}
+		n := cookiePlaylistBatchSize
+		entries := cookiePlaylistBatchSize
+		if start == 0 {
+			n-- // One malformed entry omitted from parsed tracks.
+		} else {
+			n = 20
+			entries = 20
+		}
+		tracks := make([]playlist.Track, n)
+		for i := range tracks {
+			tracks[i].Title = fmt.Sprintf("Track %d", start+i)
+		}
+		return tracks, entries, nil
+	}
+
+	prov := &CookieProvider{base: base, kind: KindMusic}
+	page1, next1, err := prov.TracksPage("PL123", 0)
+	if err != nil {
+		t.Fatalf("TracksPage(0) error: %v", err)
+	}
+	if len(page1) != cookiePlaylistBatchSize-1 || next1 != cookiePlaylistBatchSize {
+		t.Fatalf("page1 len=%d next=%d, want %d and %d", len(page1), next1, cookiePlaylistBatchSize-1, cookiePlaylistBatchSize)
+	}
+	target := formatPlaylistURL("PL123", true)
+	if _, ok := base.trackCache[target]; ok {
+		t.Fatal("partial page should not be cached before final page completes")
+	}
+
+	page2, next2, err := prov.TracksPage("PL123", next1)
+	if err != nil {
+		t.Fatalf("TracksPage(%d) error: %v", next1, err)
+	}
+	if len(page2) != 20 || next2 != 0 {
+		t.Fatalf("page2 len=%d next=%d, want 20 and 0", len(page2), next2)
+	}
+	if !slices.Equal(starts, []int{0, cookiePlaylistBatchSize}) {
+		t.Fatalf("starts = %v, want [0 %d]", starts, cookiePlaylistBatchSize)
+	}
+
+	// Subsequent offset=0 call must return the full cached list in one shot.
+	cached, next3, err := prov.TracksPage("PL123", 0)
+	if err != nil {
+		t.Fatalf("cached TracksPage(0) error: %v", err)
+	}
+	wantTotal := cookiePlaylistBatchSize - 1 + 20
+	if len(cached) != wantTotal || next3 != 0 {
+		t.Fatalf("cached len=%d next=%d, want %d and 0", len(cached), next3, wantTotal)
+	}
+	if len(starts) != 2 {
+		t.Fatalf("resolveFn called %d times, want 2 (cached hit expected)", len(starts))
+	}
+}
+
+func TestCookieProviderTracksPageOutOfOrderAndBounds(t *testing.T) {
+	base := newCookieBase("firefox")
+	calls := 0
+	base.resolveFn = func(_ context.Context, _ string, start, count int, _ string) ([]playlist.Track, int, error) {
+		calls++
+		return []playlist.Track{{Title: fmt.Sprintf("Track %d", start)}}, count, nil
+	}
+	prov := &CookieProvider{base: base, kind: KindMusic}
+
+	if _, _, err := prov.TracksPage("", 0); err == nil {
+		t.Fatal("expected error for empty playlist id")
+	}
+	if _, _, err := prov.TracksPage("PL1", -1); err == nil {
+		t.Fatal("expected error for negative offset")
+	}
+
+	// Out-of-order page should be returned without caching a partial list.
+	page, next, err := prov.TracksPage("PL1", cookiePlaylistBatchSize)
+	if err != nil {
+		t.Fatalf("out-of-order TracksPage error: %v", err)
+	}
+	if len(page) != 1 || next != 2*cookiePlaylistBatchSize {
+		t.Fatalf("page len=%d next=%d, want 1 and %d", len(page), next, 2*cookiePlaylistBatchSize)
+	}
+	if _, ok := base.trackCache[formatPlaylistURL("PL1", true)]; ok {
+		t.Fatal("out-of-order page should not commit to trackCache")
+	}
+
+	// Final allowed page must return next=0.
+	lastStart := (cookieMaxPages - 1) * cookiePlaylistBatchSize
+	_, next, err = prov.TracksPage("PL1", lastStart)
+	if err != nil {
+		t.Fatalf("last allowed page error: %v", err)
+	}
+	if next != 0 {
+		t.Fatalf("last allowed page next = %d, want 0", next)
+	}
+
+	// Past max pages returns immediately without calling resolveFn.
+	before := calls
+	tracks, next, err := prov.TracksPage("PL1", cookieMaxPages*cookiePlaylistBatchSize)
+	if err != nil || len(tracks) != 0 || next != 0 || calls != before {
+		t.Fatalf("past max pages: tracks=%d next=%d err=%v calls=%d/%d", len(tracks), next, err, calls, before)
+	}
+}
+
+func TestCookieProviderTracksPageRefreshCancels(t *testing.T) {
+	base := newCookieBase("firefox")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	base.resolveFn = func(ctx context.Context, _ string, _, _ int, _ string) ([]playlist.Track, int, error) {
+		close(started)
+		<-release
+		return []playlist.Track{{Title: "Stale"}}, 1, nil
+	}
+	prov := &CookieProvider{base: base, kind: KindMusic}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := prov.TracksPage("PL1", 0)
+		done <- err
+	}()
+	<-started
+	prov.Refresh()
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("expected canceled error after Refresh during TracksPage")
+	}
+	if _, ok := base.trackCache[formatPlaylistURL("PL1", true)]; ok {
+		t.Fatal("stale TracksPage result should not be cached after Refresh")
 	}
 }
 

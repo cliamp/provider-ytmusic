@@ -18,6 +18,7 @@
     "features": [
       "search",
       "refresh",
+      "page",
       "window",
       "auth"
     ],

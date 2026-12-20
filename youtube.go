@@ -166,6 +166,23 @@ func (v *view) Tracks(id string) ([]playlist.Track, error) {
 	tracks, _, err := v.TracksWindow(id, 0, 5000)
 	return tracks, err
 }
+func (v *view) TracksPage(id string, offset int) ([]playlist.Track, int, error) {
+	if v.account == nil {
+		return v.CookieProvider.TracksPage(id, offset)
+	}
+	if offset < 0 {
+		return nil, 0, errors.New("invalid offset")
+	}
+	if offset == 0 {
+		tracks, err := v.Tracks(id)
+		return tracks, 0, err
+	}
+	tracks, more, err := v.TracksWindow(id, offset, cookiePlaylistBatchSize)
+	if err != nil || !more || len(tracks) == 0 {
+		return tracks, 0, err
+	}
+	return tracks, offset + len(tracks), nil
+}
 func (v *view) TracksWindow(id string, offset, limit int) ([]playlist.Track, bool, error) {
 	if v.account == nil {
 		return v.CookieProvider.TracksWindow(id, offset, limit)
