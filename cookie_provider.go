@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 var (
 	_ playlist.Provider    = (*CookieProvider)(nil)
 	_ provider.Searcher    = (*CookieProvider)(nil)
+	_ provider.TrackPager  = (*CookieProvider)(nil)
 	_ provider.TrackWindow = (*CookieProvider)(nil)
 	_ playlist.Refresher   = (*CookieProvider)(nil)
 	_ provider.Closer      = (*CookieProvider)(nil)
@@ -30,6 +32,11 @@ const (
 	KindAll
 )
 
+type pendingTrackPages struct {
+	tracks []playlist.Track
+	want   int
+}
+
 type cookieBase struct {
 	browser     string
 	fetchFn     func(browser string) ([]playlist.PlaylistInfo, error)
@@ -37,15 +44,17 @@ type cookieBase struct {
 	mu          sync.Mutex
 	playlists   []playlist.PlaylistInfo
 	trackCache  map[string][]playlist.Track
+	pending     map[string]*pendingTrackPages
 	generation  uint64
 	nextLoad    uint64
 	loadCancels map[uint64]context.CancelFunc
 }
 
 const (
-	cookiePlaylistBatchSize   = 100
+	cookiePlaylistBatchSize   = 500
+	cookieWindowBatchSize     = 100
 	cookiePlaylistLoadTimeout = 5 * time.Minute
-	cookieMaxPages            = 100
+	cookieMaxPages            = 20
 )
 
 func newCookieBase(browser string) *cookieBase {
@@ -53,6 +62,7 @@ func newCookieBase(browser string) *cookieBase {
 		browser:     browser,
 		fetchFn:     resolve.FetchUserPlaylists,
 		trackCache:  make(map[string][]playlist.Track),
+		pending:     make(map[string]*pendingTrackPages),
 		loadCancels: make(map[uint64]context.CancelFunc),
 	}
 }
@@ -89,10 +99,16 @@ func (b *cookieBase) fetchPlaylists() ([]playlist.PlaylistInfo, error) {
 }
 
 func (b *cookieBase) fetchTracks(target string) ([]playlist.Track, error) {
+	var tracks []playlist.Track
+	start := 0
 	b.mu.Lock()
 	if cached, ok := b.trackCache[target]; ok {
 		b.mu.Unlock()
 		return cached, nil
+	}
+	if pend := b.pending[target]; pend != nil {
+		tracks = slices.Clone(pend.tracks)
+		start = pend.want
 	}
 	generation := b.generation
 
@@ -115,17 +131,18 @@ func (b *cookieBase) fetchTracks(target string) ([]playlist.Track, error) {
 	if resolveBatch == nil {
 		resolveBatch = resolve.ResolveYTDLBatchPageContext
 	}
-	var tracks []playlist.Track
-	for page, start := 0, 0; page < cookieMaxPages; page++ {
-		batch, entries, err := resolveBatch(ctx, target, start, cookiePlaylistBatchSize, b.browser)
+	maxOffset := cookieMaxPages * cookiePlaylistBatchSize
+	for page := 0; page < cookieMaxPages && start < maxOffset; page++ {
+		batchSize := min(cookiePlaylistBatchSize, maxOffset-start)
+		batch, entries, err := resolveBatch(ctx, target, start, batchSize, b.browser)
 		if err != nil {
 			return nil, fmt.Errorf("ytmusic: resolve playlist tracks: %w", err)
 		}
 		tracks = append(tracks, batch...)
-		if entries < cookiePlaylistBatchSize {
+		if entries < batchSize {
 			break
 		}
-		start += cookiePlaylistBatchSize
+		start += batchSize
 	}
 
 	b.mu.Lock()
@@ -134,25 +151,111 @@ func (b *cookieBase) fetchTracks(target string) ([]playlist.Track, error) {
 			clear(b.trackCache)
 		}
 		b.trackCache[target] = tracks
+		delete(b.pending, target)
 	}
 	b.mu.Unlock()
 	return tracks, nil
 }
 
-// fetchTrackWindow returns at most limit tracks from offset. It does not
-// cache a partial list, so a later full load still fetches the playlist.
+// fetchTracksPage fetches a single batch starting at offset and returns the
+// next source offset to request, or 0 when the playlist is complete.
+// Contiguous chains starting at offset 0 are accumulated into trackCache once
+// the final page completes.
+func (b *cookieBase) fetchTracksPage(target string, offset int) ([]playlist.Track, int, error) {
+	if offset < 0 {
+		return nil, 0, fmt.Errorf("ytmusic: invalid playlist offset %d", offset)
+	}
+	b.mu.Lock()
+	if offset == 0 {
+		if cached, ok := b.trackCache[target]; ok {
+			b.mu.Unlock()
+			return slices.Clone(cached), 0, nil
+		}
+	}
+	generation := b.generation
+	ctx, cancel := context.WithTimeout(context.Background(), cookiePlaylistLoadTimeout)
+	b.nextLoad++
+	loadID := b.nextLoad
+	if b.loadCancels == nil {
+		b.loadCancels = make(map[uint64]context.CancelFunc)
+	}
+	b.loadCancels[loadID] = cancel
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.loadCancels, loadID)
+		b.mu.Unlock()
+		cancel()
+	}()
+
+	maxOffset := cookieMaxPages * cookiePlaylistBatchSize
+	if offset >= maxOffset {
+		return nil, 0, nil
+	}
+
+	resolveBatch := b.resolveFn
+	if resolveBatch == nil {
+		resolveBatch = resolve.ResolveYTDLBatchPageContext
+	}
+	batch, entries, err := resolveBatch(ctx, target, offset, cookiePlaylistBatchSize, b.browser)
+	if err != nil {
+		return nil, 0, fmt.Errorf("ytmusic: resolve playlist tracks: %w", err)
+	}
+
+	next := 0
+	if entries >= cookiePlaylistBatchSize && offset+cookiePlaylistBatchSize < maxOffset {
+		next = offset + cookiePlaylistBatchSize
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.generation != generation {
+		return nil, 0, fmt.Errorf("ytmusic: playlist load canceled")
+	}
+	if b.pending == nil {
+		b.pending = make(map[string]*pendingTrackPages)
+	}
+	if offset == 0 {
+		if _, exists := b.pending[target]; !exists && len(b.pending) >= maxTrackCacheEntries {
+			clear(b.pending)
+		}
+		b.pending[target] = &pendingTrackPages{}
+	}
+	if pend := b.pending[target]; pend != nil && pend.want == offset {
+		pend.tracks = append(pend.tracks, batch...)
+		pend.want = next
+		if next == 0 {
+			if _, exists := b.trackCache[target]; !exists && len(b.trackCache) >= maxTrackCacheEntries {
+				clear(b.trackCache)
+			}
+			b.trackCache[target] = pend.tracks
+			delete(b.pending, target)
+		}
+	}
+	return batch, next, nil
+}
+
+// fetchTrackWindow returns at most limit tracks from offset. It reuses any
+// contiguous prefix already fetched from offset 0 and promotes the list to
+// trackCache only once the playlist reaches the end.
 func (b *cookieBase) fetchTrackWindow(target string, offset, limit int) ([]playlist.Track, bool, error) {
 	if limit <= 0 {
-		limit = cookiePlaylistBatchSize
+		limit = cookieWindowBatchSize
 	}
 	if offset < 0 {
 		offset = 0
 	}
+	var tracks []playlist.Track
+	start := 0
 	b.mu.Lock()
 	if cached, ok := b.trackCache[target]; ok {
 		b.mu.Unlock()
-		tracks, more := trackWindow(cached, offset, limit)
-		return tracks, more, nil
+		page, more := trackWindow(cached, offset, limit)
+		return page, more, nil
+	}
+	if pend := b.pending[target]; pend != nil {
+		tracks = slices.Clone(pend.tracks)
+		start = pend.want
 	}
 	generation := b.generation
 	ctx, cancel := context.WithTimeout(context.Background(), cookiePlaylistLoadTimeout)
@@ -174,29 +277,56 @@ func (b *cookieBase) fetchTrackWindow(target string, offset, limit int) ([]playl
 	if resolveBatch == nil {
 		resolveBatch = resolve.ResolveYTDLBatchPageContext
 	}
+	maxOffset := cookieMaxPages * cookiePlaylistBatchSize
 	need := offset + limit
-	var tracks []playlist.Track
-	more := false
-	for page, start := 0, 0; page < cookieMaxPages && len(tracks) < need; page++ {
+	eof := false
+	for page := 0; page < cookieMaxPages && start < maxOffset && len(tracks) < need; page++ {
 		if ctx.Err() != nil {
 			return nil, false, fmt.Errorf("ytmusic: resolve playlist tracks: %w", ctx.Err())
 		}
-		batch, entries, err := resolveBatch(ctx, target, start, cookiePlaylistBatchSize, b.browser)
+		batchSize := cookiePlaylistBatchSize
+		if offset == 0 && limit < cookiePlaylistBatchSize && len(tracks) == 0 {
+			batchSize = max(cookieWindowBatchSize, need)
+		}
+		if rem := maxOffset - start; batchSize > rem {
+			batchSize = rem
+		}
+		batch, entries, err := resolveBatch(ctx, target, start, batchSize, b.browser)
 		if err != nil {
 			return nil, false, fmt.Errorf("ytmusic: resolve playlist tracks: %w", err)
 		}
 		tracks = append(tracks, batch...)
-		if entries < cookiePlaylistBatchSize {
+		if entries < batchSize {
+			eof = true
 			break
 		}
-		start += cookiePlaylistBatchSize
-		if len(tracks) >= need {
-			more = true
-			break
-		}
+		start += batchSize
 	}
+	if start >= maxOffset {
+		eof = true
+	}
+	more := !eof && len(tracks) >= need
 	b.mu.Lock()
 	stale := b.generation != generation
+	if !stale {
+		if eof {
+			if _, exists := b.trackCache[target]; !exists && len(b.trackCache) >= maxTrackCacheEntries {
+				clear(b.trackCache)
+			}
+			b.trackCache[target] = tracks
+			delete(b.pending, target)
+		} else if start > 0 {
+			if b.pending == nil {
+				b.pending = make(map[string]*pendingTrackPages)
+			}
+			if existing := b.pending[target]; existing == nil || start > existing.want {
+				if existing == nil && len(b.pending) >= maxTrackCacheEntries {
+					clear(b.pending)
+				}
+				b.pending[target] = &pendingTrackPages{tracks: slices.Clone(tracks), want: start}
+			}
+		}
+	}
 	b.mu.Unlock()
 	if stale {
 		return nil, false, fmt.Errorf("ytmusic: playlist load canceled")
@@ -222,6 +352,7 @@ func (b *cookieBase) refresh() {
 	clear(b.loadCancels)
 	b.playlists = nil
 	clear(b.trackCache)
+	clear(b.pending)
 	b.mu.Unlock()
 }
 
@@ -235,6 +366,7 @@ func (b *cookieBase) close() {
 		cancel()
 	}
 	clear(b.loadCancels)
+	clear(b.pending)
 	b.mu.Unlock()
 }
 
@@ -367,6 +499,16 @@ func (p *CookieProvider) Tracks(playlistID string) ([]playlist.Track, error) {
 	}
 	target := formatPlaylistURL(playlistID, p.kind == KindMusic)
 	return p.base.fetchTracks(target)
+}
+
+// TracksPage returns one page of tracks for playlistID and the next offset to
+// request, or 0 when the playlist is complete.
+func (p *CookieProvider) TracksPage(playlistID string, offset int) ([]playlist.Track, int, error) {
+	if playlistID == "" {
+		return nil, 0, fmt.Errorf("ytmusic: empty playlist id")
+	}
+	target := formatPlaylistURL(playlistID, p.kind == KindMusic)
+	return p.base.fetchTracksPage(target, offset)
 }
 
 // TracksWindow lists only the requested window. IPC uses it so a limit does

@@ -22,3 +22,9 @@ type Closer interface {
 type TrackWindow interface {
 	TracksWindow(playlistID string, offset, limit int) (tracks []playlist.Track, more bool, err error)
 }
+
+// TrackPager returns a playlist's tracks one page at a time so the UI can
+// populate the queue progressively until next is 0.
+type TrackPager interface {
+	TracksPage(playlistID string, offset int) (tracks []playlist.Track, next int, err error)
+}
