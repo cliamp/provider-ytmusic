@@ -63,6 +63,14 @@ cliamp plugins install ./ytmusic.wasm
 
 The unit tests use local fixtures and no personal account. To update an installation from GitHub, run `cliamp plugins update ytmusic`.
 
+## Credits
+
+Main contributors to the YouTube Music provider in cliamp before the move to WebAssembly:
+
+- Lacy Morrow, [@lacymorrow](https://github.com/lacymorrow), built the original YouTube and YouTube Music provider in [bjarneo/cliamp#68](https://github.com/bjarneo/cliamp/pull/68).
+- Praveen Raj, [@pc799](https://github.com/pc799), built cookie-backed playlist browse support without OAuth in [bjarneo/cliamp#314](https://github.com/bjarneo/cliamp/pull/314).
+- 82Sam, [@Ivyson](https://github.com/Ivyson), added progressive playlist loads for YouTube Music in [bjarneo/cliamp#287](https://github.com/bjarneo/cliamp/pull/287).
+
 ## License
 
 The source derives from the cliamp provider. See [LICENSE](LICENSE).
