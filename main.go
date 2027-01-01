@@ -48,11 +48,15 @@ func rows(tracks []playlist.Track, err error) (any, error) {
 	out := make([]map[string]any, 0, len(tracks))
 	for _, t := range tracks {
 		path, id := t.Path, ""
+		artURL := t.AlbumArtURL
+		if artURL == "" {
+			artURL = youtubeThumbnailURL(path)
+		}
 
 		out = append(out, map[string]any{
 			"title": t.Title, "artist": t.Artist, "album": t.Album, "genre": t.Genre,
 			"year": t.Year, "track_number": t.TrackNumber, "duration": t.DurationSecs,
-			"album_art_url": t.AlbumArtURL, "id": id, "path": path, "meta": t.ProviderMeta,
+			"album_art_url": artURL, "id": id, "path": path, "meta": t.ProviderMeta,
 			"unplayable": t.Unplayable, "restricted": t.Restricted, "rating": t.UserRating, "favorite": t.Bookmark, "live": t.Realtime,
 		})
 	}
@@ -119,6 +123,8 @@ func handle(method string, data json.RawMessage) (result any, err error) {
 		return map[string]any{"tracks": items, "more": more}, err
 	case "provider.authenticate":
 		return true, p.(playlist.Authenticator).Authenticate()
+	case "provider.artwork":
+		return resolveArtwork(a.Track), nil
 	}
 	return nil, fmt.Errorf("unsupported method %q", method)
 }

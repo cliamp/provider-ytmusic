@@ -84,7 +84,7 @@ func (b *cookieBase) fetchPlaylists() ([]playlist.PlaylistInfo, error) {
 	}
 	pls, err := fn(b.browser)
 	if err != nil {
-		return nil, fmt.Errorf("ytmusic: fetch playlists: %w", err)
+		return nil, fmt.Errorf("ytmusic: fetch playlists: %w", wrapCookieError(b.browser, err))
 	}
 	if pls == nil {
 		pls = []playlist.PlaylistInfo{}
@@ -136,7 +136,7 @@ func (b *cookieBase) fetchTracks(target string) ([]playlist.Track, error) {
 		batchSize := min(cookiePlaylistBatchSize, maxOffset-start)
 		batch, entries, err := resolveBatch(ctx, target, start, batchSize, b.browser)
 		if err != nil {
-			return nil, fmt.Errorf("ytmusic: resolve playlist tracks: %w", err)
+			return nil, fmt.Errorf("ytmusic: resolve playlist tracks: %w", wrapCookieError(b.browser, err))
 		}
 		tracks = append(tracks, batch...)
 		if entries < batchSize {
@@ -199,7 +199,7 @@ func (b *cookieBase) fetchTracksPage(target string, offset int) ([]playlist.Trac
 	}
 	batch, entries, err := resolveBatch(ctx, target, offset, cookiePlaylistBatchSize, b.browser)
 	if err != nil {
-		return nil, 0, fmt.Errorf("ytmusic: resolve playlist tracks: %w", err)
+		return nil, 0, fmt.Errorf("ytmusic: resolve playlist tracks: %w", wrapCookieError(b.browser, err))
 	}
 
 	next := 0
@@ -293,7 +293,7 @@ func (b *cookieBase) fetchTrackWindow(target string, offset, limit int) ([]playl
 		}
 		batch, entries, err := resolveBatch(ctx, target, start, batchSize, b.browser)
 		if err != nil {
-			return nil, false, fmt.Errorf("ytmusic: resolve playlist tracks: %w", err)
+			return nil, false, fmt.Errorf("ytmusic: resolve playlist tracks: %w", wrapCookieError(b.browser, err))
 		}
 		tracks = append(tracks, batch...)
 		if entries < batchSize {
@@ -370,11 +370,79 @@ func (b *cookieBase) close() {
 	b.mu.Unlock()
 }
 
+// musicPlaylistFilter holds one configured entry from music_playlists.
+// Explicit entries have both name and id (Name=ID). Plain entries have raw.
+type musicPlaylistFilter struct {
+	name string
+	id   string
+	raw  string
+}
+
+func parseMusicPlaylists(raw string) []musicPlaylistFilter {
+	var out []musicPlaylistFilter
+	for part := range strings.SplitSeq(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			continue
+		}
+		if name, id, ok := strings.Cut(entry, "="); ok {
+			name = strings.TrimSpace(name)
+			id = strings.TrimSpace(id)
+			if name != "" && id != "" {
+				out = append(out, musicPlaylistFilter{name: name, id: id})
+				continue
+			}
+		}
+		out = append(out, musicPlaylistFilter{raw: entry})
+	}
+	return out
+}
+
+func allExplicitPlaylists(filters []musicPlaylistFilter) bool {
+	if len(filters) == 0 {
+		return false
+	}
+	for _, f := range filters {
+		if f.name == "" || f.id == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// wrapCookieError appends a Linux keyring hint when yt-dlp reports a Chromium
+// cookie decryption failure and cookies_from does not already specify a keyring.
+func wrapCookieError(browser string, err error) error {
+	if err == nil {
+		return nil
+	}
+	b := strings.TrimSpace(browser)
+	if b == "" {
+		return err
+	}
+	base, rest, hasColon := strings.Cut(b, ":")
+	if base == "" || strings.Contains(base, "+") {
+		return err
+	}
+	lower := strings.ToLower(err.Error())
+	if !strings.Contains(lower, "cannot decrypt") &&
+		!strings.Contains(lower, "no key found") &&
+		!strings.Contains(lower, "basictext") {
+		return err
+	}
+	suffix := ""
+	if hasColon {
+		suffix = ":" + rest
+	}
+	return fmt.Errorf("%w (hint: on Linux, try cookies_from = %q or %q)", err, base+"+gnomekeyring"+suffix, base+"+kwallet"+suffix)
+}
+
 // CookieProvider provides YouTube and YouTube Music playlist access using
 // browser cookies via yt-dlp, without requiring Google Cloud OAuth credentials.
 type CookieProvider struct {
-	base *cookieBase
-	kind ProviderKind
+	base           *cookieBase
+	kind           ProviderKind
+	musicPlaylists []musicPlaylistFilter
 }
 
 // CookieProviders holds the YouTube Music, YouTube, and YouTube All cookie-backed providers.
@@ -420,6 +488,26 @@ func (p *CookieProvider) Name() string {
 
 // Playlists returns the available playlists for this provider.
 func (p *CookieProvider) Playlists() ([]playlist.PlaylistInfo, error) {
+	if p.kind == KindMusic && allExplicitPlaylists(p.musicPlaylists) {
+		result := make([]playlist.PlaylistInfo, 0, len(p.musicPlaylists)+1)
+		result = append(result, playlist.PlaylistInfo{
+			ID:   playlistIDLikedMusic,
+			Name: "Liked Music",
+		})
+		seen := map[string]bool{playlistIDLikedMusic: true}
+		for _, f := range p.musicPlaylists {
+			if seen[f.id] {
+				continue
+			}
+			seen[f.id] = true
+			result = append(result, playlist.PlaylistInfo{
+				ID:   f.id,
+				Name: f.name,
+			})
+		}
+		return result, nil
+	}
+
 	userPls, err := p.base.fetchPlaylists()
 	if err != nil {
 		return nil, err
@@ -441,6 +529,10 @@ func (p *CookieProvider) Playlists() ([]playlist.PlaylistInfo, error) {
 		default:
 			customPls = append(customPls, pl)
 		}
+	}
+
+	if p.kind == KindMusic && len(p.musicPlaylists) > 0 {
+		return filterMusicPlaylists(customPls, lmCount, p.musicPlaylists), nil
 	}
 
 	result := make([]playlist.PlaylistInfo, 0, len(customPls)+2)
@@ -473,6 +565,43 @@ func (p *CookieProvider) Playlists() ([]playlist.PlaylistInfo, error) {
 	}
 	result = append(result, customPls...)
 	return result, nil
+}
+
+func filterMusicPlaylists(customPls []playlist.PlaylistInfo, lmCount int, filters []musicPlaylistFilter) []playlist.PlaylistInfo {
+	byID := make(map[string]playlist.PlaylistInfo, len(customPls))
+	for _, pl := range customPls {
+		byID[pl.ID] = pl
+	}
+	result := []playlist.PlaylistInfo{{
+		ID:         playlistIDLikedMusic,
+		Name:       "Liked Music",
+		TrackCount: lmCount,
+	}}
+	seen := map[string]bool{playlistIDLikedMusic: true}
+	for _, f := range filters {
+		if f.name != "" && f.id != "" {
+			if seen[f.id] {
+				continue
+			}
+			seen[f.id] = true
+			info := playlist.PlaylistInfo{ID: f.id, Name: f.name}
+			if fetched, ok := byID[f.id]; ok {
+				info.TrackCount = fetched.TrackCount
+			}
+			result = append(result, info)
+			continue
+		}
+		for _, pl := range customPls {
+			if seen[pl.ID] {
+				continue
+			}
+			if pl.ID == f.raw || strings.EqualFold(strings.TrimSpace(pl.Name), f.raw) {
+				seen[pl.ID] = true
+				result = append(result, pl)
+			}
+		}
+	}
+	return result
 }
 
 func formatPlaylistURL(playlistID string, isMusic bool) string {

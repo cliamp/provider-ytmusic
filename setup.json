@@ -9,6 +9,9 @@
     "cookies_from": {
       "help": "Optional. Enter a browser name or browser+keyring on Linux (e.g. firefox, chrome+gnomekeyring, brave+kwallet). Leave blank for OAuth or public search."
     },
+    "music_playlists": {
+      "help": "Optional. Comma-separated playlists to show in YouTube Music: Name=ID, ID, or name. Using Name=ID for every entry skips fetching the full playlist list."
+    },
     "client_id": {
       "help": "Optional. Create a Desktop client with the YouTube Data API enabled."
     },

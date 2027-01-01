@@ -21,10 +21,23 @@ Use `[plugins.ytmusic]` in `config.toml` for ordinary settings. `cliamp setup yt
 | Key | Storage |
 |---|---|
 | `cookies_from` | Plugin config |
+| `music_playlists` | Plugin config |
 | `client_id` | Plugin config |
 | `client_secret` | Credential store |
 
 The module requests these permissions: `provider`, `http`, `credentials`, `browser`, `catalog`. Inspect `plugin.json` for all features.
+
+### Music playlists filter
+
+Set `music_playlists` to limit the **YouTube Music** view to chosen playlists. **Liked Music** stays pinned at the top, and the **YouTube** and **YouTube (All)** views stay unchanged.
+
+```toml
+[plugins.ytmusic]
+cookies_from = "chrome+gnomekeyring"
+music_playlists = "Blues=PLxxxx, Choir=PLyyyy"
+```
+
+Each comma-separated entry is a `Name=ID` pair, a playlist ID, or a playlist name. When every entry uses `Name=ID`, the YouTube Music view skips fetching `feed/playlists`, which avoids timeouts on large accounts.
 
 ### Linux browser cookies
 

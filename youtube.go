@@ -31,6 +31,7 @@ type account struct {
 
 func youtubeService(c settings) (playlist.Provider, error) {
 	providers := NewCookieProviders(c["cookies_from"])
+	providers.Music.musicPlaylists = parseMusicPlaylists(c["music_playlists"])
 	var user *account
 	if c["client_id"] != "" {
 		user = &account{client: c["client_id"], secret: c["client_secret"]}
@@ -126,6 +127,27 @@ func (a *account) get(endpoint string, params url.Values, dst any) error {
 	return json.Unmarshal([]byte(resp.Body), dst)
 }
 
+type thumbnail struct {
+	URL string `json:"url"`
+}
+
+type thumbnails struct {
+	Maxres  thumbnail `json:"maxres"`
+	Medium  thumbnail `json:"medium"`
+	High    thumbnail `json:"high"`
+	Default thumbnail `json:"default"`
+}
+
+func (t thumbnails) preferredURL() string {
+	// Prefer 16:9 bar-free thumbnails (maxres, then medium) over 4:3 (high, default).
+	for _, cand := range []string{t.Maxres.URL, t.Medium.URL, t.High.URL, t.Default.URL} {
+		if strings.HasPrefix(cand, "https://") {
+			return cand
+		}
+	}
+	return ""
+}
+
 type page struct {
 	NextPageToken string
 	Items         []struct {
@@ -133,6 +155,7 @@ type page struct {
 		Snippet struct {
 			Title, VideoOwnerChannelTitle, ChannelTitle, CategoryID string
 			ResourceID                                              struct{ VideoID string }
+			Thumbnails                                              thumbnails
 		}
 		ContentDetails struct {
 			ItemCount int
@@ -231,7 +254,12 @@ func (v *view) TracksWindow(id string, offset, limit int) ([]playlist.Track, boo
 			if len(out) == limit {
 				return out, true, nil
 			}
-			out = append(out, playlist.Track{Path: "https://www.youtube.com/watch?v=" + url.QueryEscape(key), Title: item.Snippet.Title, Artist: item.Snippet.VideoOwnerChannelTitle, Stream: true})
+			trackPath := "https://www.youtube.com/watch?v=" + url.QueryEscape(key)
+			artURL := item.Snippet.Thumbnails.preferredURL()
+			if artURL == "" {
+				artURL = youtubeThumbnailURL(trackPath)
+			}
+			out = append(out, playlist.Track{Path: trackPath, Title: item.Snippet.Title, Artist: item.Snippet.VideoOwnerChannelTitle, AlbumArtURL: artURL, Stream: true})
 		}
 		if p.NextPageToken == "" {
 			return out, false, nil

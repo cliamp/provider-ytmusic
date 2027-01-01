@@ -2,7 +2,7 @@
   "abi": 1,
   "id": "ytmusic",
   "name": "YouTube Music",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Use one account for YouTube Music, videos and the combined library.",
   "permissions": [
     "provider",
@@ -20,7 +20,8 @@
       "refresh",
       "page",
       "window",
-      "auth"
+      "auth",
+      "artwork"
     ],
     "views": [
       {
@@ -37,6 +38,10 @@
     {
       "key": "cookies_from",
       "label": "Browser"
+    },
+    {
+      "key": "music_playlists",
+      "label": "Music playlists"
     },
     {
       "key": "client_id",
