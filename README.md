@@ -26,6 +26,19 @@ Use `[plugins.ytmusic]` in `config.toml` for ordinary settings. `cliamp setup yt
 
 The module requests these permissions: `provider`, `http`, `credentials`, `browser`, `catalog`. Inspect `plugin.json` for all features.
 
+### Linux browser cookies
+
+Chromium-based browsers (Chrome, Brave, Chromium) encrypt cookies with a system keyring. On window managers `yt-dlp` does not recognize (such as Hyprland, Sway, or i3), `cookies_from = "chrome"` falls back to `BASICTEXT` and fails with `cannot decrypt v11 cookies: no key found` (shown in the TUI as `Cannot load YouTube Music`).
+
+Append the keyring using `yt-dlp`'s `browser+keyring` syntax:
+
+```toml
+[plugins.ytmusic]
+cookies_from = "chrome+gnomekeyring" # or "brave+gnomekeyring", "chromium+gnomekeyring", "chrome+kwallet"
+```
+
+Using `+gnomekeyring` requires Python's `secretstorage` package (`python-secretstorage` on Arch, `python3-secretstorage` on Debian/Ubuntu) and an unlocked GNOME Keyring daemon. Run `cliamp provider playlists ytmusic` to see the underlying `yt-dlp` error, then restart cliamp after updating your config.
+
 ## Build and test
 
 Use Go 1.26.11 and the cliamp CLI. `plugin.json` declares settings and permissions. The build embeds `setup.json` with the form hints and rules. The SDK and service code are in this repository. The build does not need a cliamp checkout.
